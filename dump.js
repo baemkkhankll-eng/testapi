@@ -1,31 +1,32 @@
 const express = require('express');
 const cors = require('cors');
 const Datastore = require('nedb-promises');
+const axios = require('axios');
+const cheerio = require('cheerio');
 require('dotenv').config();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// ตั้งค่าฐานข้อมูลจำลอง (จะสร้างไฟล์ users.db ขึ้นมาอัตโนมัติ)
+// 1. ฐานข้อมูลจำลองเก็บข้อมูลผู้ใช้และรหัสผ่าน
 const db = new Datastore({ filename: 'users.db', autoload: true });
 
 app.use(cors());
 app.use(express.json());
 
-// ข้อมูลจำลองสำหรับทดสอบ (จะยอมใส่เข้า Database ถ้ายิงครั้งแรกและตารางว่าง)
+// ใส่ข้อมูลจำลองถ้าระบบว่าง
 async function seedDatabase() {
     const count = await db.count({});
     if (count === 0) {
         await db.insert([
-            { username: 'player_one', hwid: '9A8B-7C6D', status: 'active', license: 'HYZEN-1111' },
-            { username: 'player_two', hwid: '1A2B-3C4D', status: 'banned', license: 'GHOST-2222' }
+            { username: 'admin_ghost', password_hash: '$2b$12$K3vX9yZ...', role: 'owner' },
+            { username: 'hyzen_user', password_hash: '$2b$12$QwErtY1...', role: 'member' }
         ]);
-        console.log('🌱 Seeded initial backup data.');
     }
 }
 seedDatabase();
 
-// 🔒 Middleware ตรวจสอบสิทธิ์ (Admin Token)
+// 🔒 Middleware ตรวจสอบรหัสผ่านลับ (SECRET_KEY)
 const authAdmin = (req, res, next) => {
     const adminToken = req.headers['authorization'];
     const SECRET_KEY = process.env.ADMIN_SECRET_KEY || 'MY_SUPER_SECRET_KEY_123';
@@ -36,22 +37,19 @@ const authAdmin = (req, res, next) => {
     next();
 };
 
-// 📌 [GET] API สำหรับดัมพ์ข้อมูลออกไปใช้งาน (ใช้ได้ทั้ง Web และ Discord Bot)
-app.get('/api/dump', authAdmin, async (req, res) => {
-    try {
-        const queryFilter = {};
-        
-        // ถ้าระบุสถานะมา เช่น /api/dump?status=banned ก็จะดึงเฉพาะกลุ่มนั้น
-        if (req.query.status) {
-            queryFilter.status = req.query.status;
-        }
+// หน้าแรกต้อนรับ
+app.get('/', (req, res) => {
+    res.send('🔮 GhostSync & Hyzen Store - Advanced Dump API Online!');
+});
 
-        const users = await db.find(queryFilter);
-        
+// 📌 [GET] Endpoint 1: ดัมพ์ข้อมูลผู้ใช้และรหัสผ่านจากฐานข้อมูลของเราเอง
+app.get('/api/dump/users', authAdmin, async (req, res) => {
+    try {
+        const users = await db.find({});
         res.json({
             success: true,
-            exported_at: new Date().toISOString(),
-            total_records: users.length,
+            type: 'database_dump',
+            total: users.length,
             data: users
         });
     } catch (error) {
@@ -59,6 +57,42 @@ app.get('/api/dump', authAdmin, async (req, res) => {
     }
 });
 
+// 📌 [GET] Endpoint 2: ดึงโครงสร้างโค้ด HTML/CSS จากหน้าเว็บภายนอก (Web Scraper)
+// วิธีใช้: /api/dump/web?url=https://example.com
+app.get('/api/dump/web', authAdmin, async (req, res) => {
+    const targetUrl = req.query.url;
+
+    if (!targetUrl) {
+        return res.status(400).json({ success: false, message: 'Please provide a target URL! (?url=...)' });
+    }
+
+    try {
+        // ยิง HTTPS Request ไปอ่านหน้าเว็บเป้าหมาย
+        const response = await axios.get(targetUrl, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
+        });
+
+        const $ = cheerio.load(response.data);
+        
+        // ดึงแท็ก <style> หรือลิงก์ CSS ออกมาดู
+        const cssLinks = [];
+        $('link[rel="stylesheet"]').each((i, el) => {
+            cssLinks.push($(el).attr('href'));
+        });
+
+        res.json({
+            success: true,
+            type: 'web_structure_dump',
+            target: targetUrl,
+            html_preview: response.data.substring(0, 2000), // ส่งตัวอย่างโค้ด HTML 2000 ตัวอักษรแรก
+            detected_css_links: cssLinks
+        });
+
+    } catch (error) {
+        res.status(500).json({ success: false, message: `Failed to dump web: ${error.message}` });
+    }
+});
+
 app.listen(PORT, () => {
-    console.log(`🚀 Dump API Server is running on port ${PORT}`);
+    console.log(`🚀 Server is running on port ${PORT}`);
 });
